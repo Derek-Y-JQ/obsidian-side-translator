@@ -23,6 +23,10 @@
     *   Type or paste text directly into the side panel.
 *   **Quick Engine Switcher**: Switch between translation services directly from the side panel UI.
 *   **Customizable AI**: Configure your own API Endpoint, Model Name, and Prompt Template for AI translation.
+*   **Realtime Translation**: Optionally translate automatically while the input text is changing.
+*   **Adjustable Debounce**: Control how long the plugin waits before triggering realtime translation.
+*   **Markdown Safe Translation**: Protect Markdown structures like code blocks, links, and wikilinks during translation.
+*   **Auto Copy Result**: Optionally copy the translated output to the clipboard automatically.
 
 ### 🚀 Usage
 
@@ -37,9 +41,13 @@ Go to **Settings** -> **Side Translator** to configure your preferences:
 
 *   **Translation Mode**: Choose between standard APIs or AI.
 *   **Default Languages**: Set your preferred Source and Target languages (e.g., `auto` -> `en`).
+*   **Markdown Safe Translation**: Preserve Markdown syntax while translating note content.
+*   **Auto Copy Translation Result**: Copy each successful translation to the clipboard automatically.
+*   **Realtime Translation**: Enable automatic translation after typing stops for a moment.
+*   **Realtime Translation Debounce**: Set the wait time in milliseconds before auto-translation starts.
 *   **API Keys**:
     *   **Baidu / Youdao**: Enter your App ID and Secret Key if you choose these services.
-    *   **AI**: Enter your OpenAI API Key, confirm the Model (e.g., `deepseek-chat`), and set the API Endpoint (default is OpenAI, can be changed for proxies).
+    *   **AI**: Enter your OpenAI API Key, confirm the Model (e.g., `deepseek-chat`), and set the API Endpoint. Both `https://host/v1` and `https://host/v1/chat/completions` are supported.
 *   **Custom AI Prompt**: Customize how the AI should translate your text.
 
 ### 📦 Installation
@@ -86,7 +94,7 @@ Go to **Settings** -> **Side Translator** to configure your preferences:
 *   **默认语言**：设置默认的源语言和目标语言（如 `auto` -> `zh-CN`）。
 *   **API 配置**：
     *   **百度 / 有道**：如果你使用这些服务，填入申请到的 App ID 和密钥。
-    *   **AI 设置**：填入 OpenAI API Key，设置模型名称（如 `gpt-4o` 或 `gpt-3.5-turbo`），支持修改 API Endpoint（方便国内用户使用转发服务）。
+    *   **AI 设置**：填入 OpenAI API Key，设置模型名称（如 `gpt-4o` 或 `gpt-3.5-turbo`），API Endpoint 同时支持 `https://host/v1` 和 `https://host/v1/chat/completions`。
 *   **自定义 Prompt**：你可以修改 AI 的翻译指令，让它按你的风格进行翻译。
 
 ### 📦 安装方法

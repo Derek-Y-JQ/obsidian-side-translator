@@ -79,6 +79,10 @@ typeof SuppressedError === "function" ? SuppressedError : function (error, suppr
 var DEFAULT_SETTINGS = {
     sourceLanguage: 'auto',
     targetLanguage: 'zh-CN',
+    markdownSafeTranslation: true,
+    autoCopyTranslationResult: false,
+    realtimeTranslation: false,
+    realtimeTranslationDebounceMs: 600,
     translationMode: 'api',
     translationService: 'google',
     baiduAppId: '',
@@ -90,6 +94,51 @@ var DEFAULT_SETTINGS = {
     aiApiUrl: 'https://api.openai.com/v1/chat/completions',
     aiCustomPrompt: 'Translate the following text from {source} to {target}. Only return the translated text without any explanation.\n\nText:\n{text}'
 };
+function normalizeAiApiUrl(url) {
+    var trimmed = (url || '').trim();
+    if (!trimmed) {
+        return DEFAULT_SETTINGS.aiApiUrl;
+    }
+    trimmed = trimmed.replace(/\/+$/, '');
+    if (/\/chat\/completions$/i.test(trimmed)) {
+        return trimmed;
+    }
+    if (/\/v\d+$/i.test(trimmed)) {
+        return "".concat(trimmed, "/chat/completions");
+    }
+    if (/\/v\d+\//i.test(trimmed)) {
+        return trimmed;
+    }
+    return "".concat(trimmed, "/v1/chat/completions");
+}
+function protectMarkdownSyntax(text) {
+    var tokens = [];
+    var protectedText = text;
+    var patterns = [
+        /^---\r?\n[\s\S]*?\r?\n---(?=\r?\n|$)/,
+        /```[\s\S]*?```/g,
+        /`[^`\n]+`/g,
+        /!\[\[[^\]]+\]\]/g,
+        /\[\[[^\]]+\]\]/g,
+        /!\[[^\]]*\]\([^)]+\)/g,
+        /\[[^\]]*\]\([^)]+\)/g,
+        /https?:\/\/[^\s)>\]]+/g
+    ];
+    var replaceMatch = function (match) {
+        var token = "STMDTOKEN".concat(tokens.length, "TOKEN");
+        tokens.push({ token: token, value: match });
+        return token;
+    };
+    patterns.forEach(function (pattern) {
+        protectedText = protectedText.replace(pattern, replaceMatch);
+    });
+    return { text: protectedText, tokens: tokens };
+}
+function restoreMarkdownSyntax(text, tokens) {
+    return tokens.reduce(function (restored, entry) {
+        return restored.split(entry.token).join(entry.value);
+    }, text);
+}
 var VIEW_TYPE_SIDE_TRANSLATOR = "side-translator-view";
 var SideTranslatorView = /** @class */ (function (_super) {
     __extends(SideTranslatorView, _super);
@@ -166,6 +215,11 @@ var SideTranslatorView = /** @class */ (function (_super) {
                 inputContainer.createEl("div", { text: "Source Text", cls: "st-label" });
                 this.sourceTextArea = inputContainer.createEl("textarea", { cls: "st-textarea" });
                 this.sourceTextArea.placeholder = "Enter text to translate...";
+                this.sourceTextArea.addEventListener('input', function () {
+                    if (_this.plugin.settings.realtimeTranslation) {
+                        _this.scheduleTranslate();
+                    }
+                });
                 btn = container.createEl("button", { text: "Translate", cls: "st-translate-btn" });
                 btn.onclick = function () {
                     _this.doTranslate();
@@ -204,9 +258,33 @@ var SideTranslatorView = /** @class */ (function (_super) {
     SideTranslatorView.prototype.onClose = function () {
         return __awaiter(this, void 0, void 0, function () {
             return __generator(this, function (_a) {
+                if (this.translateDebounceTimer) {
+                    window.clearTimeout(this.translateDebounceTimer);
+                    this.translateDebounceTimer = null;
+                }
                 return [2 /*return*/];
             });
         });
+    };
+    SideTranslatorView.prototype.scheduleTranslate = function () {
+        var _this = this;
+        var text = this.sourceTextArea ? this.sourceTextArea.value.trim() : '';
+        var debounceMs = Math.max(0, Number(this.plugin.settings.realtimeTranslationDebounceMs) || DEFAULT_SETTINGS.realtimeTranslationDebounceMs);
+        if (this.translateDebounceTimer) {
+            window.clearTimeout(this.translateDebounceTimer);
+        }
+        if (!text) {
+            if (this.targetOutput) {
+                this.targetOutput.setText("");
+                this.targetOutput.removeClass("st-loading");
+            }
+            this.translateDebounceTimer = null;
+            return;
+        }
+        this.translateDebounceTimer = window.setTimeout(function () {
+            _this.translateDebounceTimer = null;
+            _this.doTranslate();
+        }, debounceMs);
     };
     SideTranslatorView.prototype.updateTranslation = function (text, source, target, service) {
         // Update UI values
@@ -236,15 +314,33 @@ var SideTranslatorView = /** @class */ (function (_super) {
         // Trigger translation
         this.doTranslate();
     };
+    SideTranslatorView.prototype.copyTranslationResult = function (text) {
+        return __awaiter(this, void 0, void 0, function () {
+            return __generator(this, function (_a) {
+                switch (_a.label) {
+                    case 0:
+                        if (!(typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText)) return [3 /*break*/, 2];
+                        return [4 /*yield*/, navigator.clipboard.writeText(text)];
+                    case 1:
+                        _a.sent();
+                        _a.label = 2;
+                    case 2: return [2 /*return*/];
+                }
+            });
+        });
+    };
     SideTranslatorView.prototype.doTranslate = function () {
         return __awaiter(this, void 0, void 0, function () {
-            var text, source, target, settings, mode, service, result, error_1;
+            var text, source, target, settings, mode, service, markdownPayload, result, error_1;
             return __generator(this, function (_a) {
                 switch (_a.label) {
                     case 0:
                         text = this.sourceTextArea.value;
-                        if (!text)
+                        if (!text) {
+                            this.targetOutput.setText("");
+                            this.targetOutput.removeClass("st-loading");
                             return [2 /*return*/];
+                        }
                         source = this.sourceSelect.value;
                         target = this.targetSelect.value;
                         this.targetOutput.setText("Translating...");
@@ -252,15 +348,16 @@ var SideTranslatorView = /** @class */ (function (_super) {
                         settings = this.plugin.settings;
                         mode = settings.translationMode;
                         service = settings.translationService;
+                        markdownPayload = settings.markdownSafeTranslation ? protectMarkdownSyntax(text) : { text: text, tokens: [] };
                         _a.label = 1;
                     case 1:
-                        _a.trys.push([1, 10, 11, 12]);
+                        _a.trys.push([1, 11, 12, 13]);
                         result = "";
                         if (!(mode === 'ai')) return [3 /*break*/, 3];
                         if (!settings.aiApiKey) {
                             throw new Error("AI API Key is required.");
                         }
-                        return [4 /*yield*/, this.translateAI(text, source, target, settings)];
+                        return [4 /*yield*/, this.translateAI(markdownPayload.text, source, target, settings)];
                     case 2:
                         result = _a.sent();
                         return [3 /*break*/, 9];
@@ -269,7 +366,7 @@ var SideTranslatorView = /** @class */ (function (_super) {
                         if (!settings.baiduAppId || !settings.baiduSecretKey) {
                             throw new Error("Baidu App ID and Secret Key are required.");
                         }
-                        return [4 /*yield*/, this.translateBaidu(text, source, target, settings.baiduAppId, settings.baiduSecretKey)];
+                        return [4 /*yield*/, this.translateBaidu(markdownPayload.text, source, target, settings.baiduAppId, settings.baiduSecretKey)];
                     case 4:
                         result = _a.sent();
                         return [3 /*break*/, 9];
@@ -278,26 +375,33 @@ var SideTranslatorView = /** @class */ (function (_super) {
                         if (!settings.youdaoAppKey || !settings.youdaoAppSecret) {
                             throw new Error("Youdao App Key and App Secret are required.");
                         }
-                        return [4 /*yield*/, this.translateYoudao(text, source, target, settings.youdaoAppKey, settings.youdaoAppSecret)];
+                        return [4 /*yield*/, this.translateYoudao(markdownPayload.text, source, target, settings.youdaoAppKey, settings.youdaoAppSecret)];
                     case 6:
                         result = _a.sent();
                         return [3 /*break*/, 9];
-                    case 7: return [4 /*yield*/, this.translateGoogle(text, source, target)];
+                    case 7: return [4 /*yield*/, this.translateGoogle(markdownPayload.text, source, target)];
                     case 8:
                         result = _a.sent();
                         _a.label = 9;
                     case 9:
+                        result = restoreMarkdownSyntax(result, markdownPayload.tokens);
                         this.targetOutput.setText(result);
-                        return [3 /*break*/, 12];
+                        if (!(settings.autoCopyTranslationResult && result)) return [3 /*break*/, 11];
+                        return [4 /*yield*/, this.copyTranslationResult(result)];
                     case 10:
+                        _a.sent();
+                        _a.label = 11;
+                    case 11:
+                        return [3 /*break*/, 13];
+                    case 12:
                         error_1 = _a.sent();
                         console.error(error_1);
                         this.targetOutput.setText("Error: " + error_1.message);
-                        return [3 /*break*/, 12];
-                    case 11:
+                        return [3 /*break*/, 13];
+                    case 13:
                         this.targetOutput.removeClass("st-loading");
                         return [7 /*endfinally*/];
-                    case 12: return [2 /*return*/];
+                    case 14: return [2 /*return*/];
                 }
             });
         });
@@ -404,7 +508,7 @@ var SideTranslatorView = /** @class */ (function (_super) {
     };
     SideTranslatorView.prototype.translateAI = function (text, source, target, settings) {
         return __awaiter(this, void 0, void 0, function () {
-            var prompt, body, response, data;
+            var prompt, body, response, data, apiUrl;
             return __generator(this, function (_a) {
                 switch (_a.label) {
                     case 0:
@@ -418,8 +522,9 @@ var SideTranslatorView = /** @class */ (function (_super) {
                                 { role: "user", content: prompt }
                             ]
                         };
+                        apiUrl = normalizeAiApiUrl(settings.aiApiUrl);
                         return [4 /*yield*/, obsidian.requestUrl({
-                                url: settings.aiApiUrl,
+                                url: apiUrl,
                                 method: 'POST',
                                 headers: {
                                     'Content-Type': 'application/json',
@@ -635,6 +740,80 @@ var SideTranslatorSettingTab = /** @class */ (function (_super) {
                     case 1:
                         _a.sent();
                         return [2 /*return*/];
+                    }
+                });
+            }); }); });
+        new obsidian.Setting(containerEl)
+            .setName('Markdown Safe Translation')
+            .setDesc('Protect code blocks, links, wikilinks, embeds, and URLs before translation.')
+            .addToggle(function (toggle) { return toggle
+            .setValue(_this.plugin.settings.markdownSafeTranslation)
+            .onChange(function (value) { return __awaiter(_this, void 0, void 0, function () {
+            return __generator(this, function (_a) {
+                switch (_a.label) {
+                    case 0:
+                        this.plugin.settings.markdownSafeTranslation = value;
+                        return [4 /*yield*/, this.plugin.saveSettings()];
+                    case 1:
+                        _a.sent();
+                        return [2 /*return*/];
+                }
+            });
+        }); }); });
+        new obsidian.Setting(containerEl)
+            .setName('Auto Copy Translation Result')
+            .setDesc('Automatically copy the translated text to the clipboard after a successful translation.')
+            .addToggle(function (toggle) { return toggle
+            .setValue(_this.plugin.settings.autoCopyTranslationResult)
+            .onChange(function (value) { return __awaiter(_this, void 0, void 0, function () {
+            return __generator(this, function (_a) {
+                switch (_a.label) {
+                    case 0:
+                        this.plugin.settings.autoCopyTranslationResult = value;
+                        return [4 /*yield*/, this.plugin.saveSettings()];
+                    case 1:
+                        _a.sent();
+                        return [2 /*return*/];
+                }
+            });
+        }); }); });
+        new obsidian.Setting(containerEl)
+            .setName('Realtime Translation')
+            .setDesc('Automatically translate when the source text changes.')
+            .addToggle(function (toggle) { return toggle
+            .setValue(_this.plugin.settings.realtimeTranslation)
+            .onChange(function (value) { return __awaiter(_this, void 0, void 0, function () {
+            return __generator(this, function (_a) {
+                switch (_a.label) {
+                    case 0:
+                        this.plugin.settings.realtimeTranslation = value;
+                        return [4 /*yield*/, this.plugin.saveSettings()];
+                    case 1:
+                        _a.sent();
+                        return [2 /*return*/];
+                }
+            });
+        }); }); });
+        new obsidian.Setting(containerEl)
+            .setName('Realtime Translation Debounce (ms)')
+            .setDesc('Delay before auto-translation runs after typing stops.')
+            .addText(function (text) { return text
+            .setPlaceholder('600')
+            .setValue(String(_this.plugin.settings.realtimeTranslationDebounceMs))
+            .onChange(function (value) { return __awaiter(_this, void 0, void 0, function () {
+            var parsedValue;
+            return __generator(this, function (_a) {
+                switch (_a.label) {
+                    case 0:
+                        parsedValue = Number(value);
+                        if (!Number.isFinite(parsedValue) || parsedValue < 0) {
+                            parsedValue = DEFAULT_SETTINGS.realtimeTranslationDebounceMs;
+                        }
+                        this.plugin.settings.realtimeTranslationDebounceMs = Math.round(parsedValue);
+                        return [4 /*yield*/, this.plugin.saveSettings()];
+                    case 1:
+                        _a.sent();
+                        return [2 /*return*/];
                 }
             });
         }); }); });
@@ -788,7 +967,7 @@ var SideTranslatorSettingTab = /** @class */ (function (_super) {
         }); }); });
         new obsidian.Setting(containerEl)
             .setName('API Endpoint')
-            .setDesc('Full URL currently set to OpenAI default. Change for proxies or local models.')
+            .setDesc('Supports both a base URL ending in /v1 and the full /v1/chat/completions endpoint.')
             .addText(function (text) { return text
             .setPlaceholder('https://api.openai.com/v1/chat/completions')
             .setValue(_this.plugin.settings.aiApiUrl)
